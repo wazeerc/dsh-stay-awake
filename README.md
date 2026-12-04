@@ -4,7 +4,7 @@ A [DeepSeek Harness](https://github.com/deepseek-ai/DeepSeek-Harness) (DSH)
 plugin bundle that keeps your device awake while agents run.
 
 - **Host** (`index.js`) holds one `systemd-inhibit` lock (`--what=sleep:idle --mode=block`) while at least one agent is running, releasing it shortly after the last one goes idle.
-- **Client** (`client.js`) requests a browser [Screen Wake Lock](https://developer.mozilla.org/docs/Web/API/Screen_Wake_Lock_API) while a Web GUI tab is visible and shows a status badge below the composer.
+- **Client** (`client.js`) requests a browser [Screen Wake Lock](https://developer.mozilla.org/docs/Web/API/Screen_Wake_Lock_API) while a Web GUI tab is visible and shows a clickable status badge.
 
 The halves are independent: if the OS inhibitor is unavailable, the browser lock
 still works, and vice versa. A hidden tab releases the browser lock; Firefox and
@@ -31,17 +31,55 @@ layer to survive upgrades:
 | `what` | `sleep:idle` | Passed to `systemd-inhibit --what`. |
 | `releaseDelayMs` | `1500` | Grace period in ms (0–60000) before releasing the inhibitor. |
 | `statusPath` | `/__dsh_stay_awake/status` | Read-only JSON status route the Client polls. |
+| `configPath` | `/__dsh_stay_awake/config` | GET/POST route for the two user settings below. |
 
 The defaults are in `cordis.patch.yml`.
+
+### Where the badge appears
+
+Open **Plugins → Installed → Stay awake while agents run** in the Web GUI. The
+plugin's page has a **Show the status badge** dropdown with three positions, and
+a **Pause staying awake** / **Resume staying awake** button:
+
+| Value | Host slot | Where it renders |
+| --- | --- | --- |
+| `composer` (default) | `conversation.composer.dock` | Below the message composer |
+| `header` | `conversation.session.header.actions` | In the session header, beside the title |
+| `sidebar` | `sidebar.footer.action` | In the left sidebar footer, beside Settings |
+
+Both settings are **global**: they apply to every session and every browser
+tab. Other tabs adopt a change on their next status poll (30 s) or as soon as
+the tab is focused. They are saved in
+`$DSH_HOME/storages/dsh-stay-awake/settings.json`, not in the profile patch, so
+changing it does not restart the plugin. The same three slots are used by the
+installed `dsh-cost-meter` plugin. In the collapsed 56 px sidebar rail the
+badge shows only its state dot.
+
+### Pause and resume
+
+Click the badge (or the button on the plugin's page) to pause stay-awake. The
+Host releases the `systemd-inhibit` lock and the Client releases the Screen
+Wake Lock; the badge reads **Stay awake paused** with a muted dot. Click again
+to resume. While paused, no inhibitor is held even if agents are running. The
+plugin's page always offers the pause/resume button, so you can resume even
+when no session is open and the badge is not visible.
 
 ## Check it works
 
 - `systemd-inhibit --list` shows a `dsh-stay-awake ... sleep:idle ... block` row.
 - `curl http://127.0.0.1:3080/__dsh_stay_awake/status` reports `active` and
   `inhibitor: true` (adjust the port).
+- `curl http://127.0.0.1:3080/__dsh_stay_awake/config` returns
+  `{"ok":true,"settings":{"position":"composer","enabled":true}}`. To change
+  it: `curl -X POST -H 'Content-Type: application/json' -d
+  '{"position":"header"}' http://127.0.0.1:3080/__dsh_stay_awake/config`.
+  The POST route only accepts same-origin requests and the two keys
+  `position` and `enabled`; other keys, methods, and cross-site requests are
+  rejected.
 - The badge reads **Staying awake** only while the inhibitor is held; other
   states mean no agent is running, the OS inhibitor is unavailable, the browser
-  lock was denied or paused, or the status route is unreachable.
+  lock was denied or paused, stay-awake was paused by the user, or the status
+  route is unreachable.
 
 ## License
 

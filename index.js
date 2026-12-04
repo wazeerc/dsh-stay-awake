@@ -2,17 +2,73 @@
  * Host half of DSH Stay Awake.
  *
  * Holds one `systemd-inhibit` process for as long as at least one DSH agent is
- * running, and serves a read-only JSON status route for the Client half. All
- * registrations are owned by this plugin's effect so unloading releases the
- * inhibitor and removes the route.
+ * running and the user has not paused it. Serves a read-only JSON status route
+ * and a config route for the Client half. All registrations are owned by this
+ * plugin's effect so unloading releases the inhibitor and removes the routes.
  */
 import { spawn } from 'node:child_process';
+import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { randomBytes } from 'node:crypto';
 
 const DEFAULTS = {
   what: 'sleep:idle',
   releaseDelayMs: 1500,
   statusPath: '/__dsh_stay_awake/status',
+  configPath: '/__dsh_stay_awake/config',
 };
+
+const POSITIONS = ['composer', 'header', 'sidebar'];
+const DEFAULT_SETTINGS = { position: 'composer', enabled: true };
+
+/** Validate and normalize the two user-facing settings. */
+function normalizeSettings(raw) {
+  const value = raw && typeof raw === 'object' ? raw : {};
+  return {
+    position: POSITIONS.includes(value.position) ? value.position : DEFAULT_SETTINGS.position,
+    enabled: typeof value.enabled === 'boolean' ? value.enabled : DEFAULT_SETTINGS.enabled,
+  };
+}
+
+/**
+ * Resolve the plugin-owned settings file, creating its directory on demand.
+ * Precedence matches DSH's own home-path helper: `$DSH_HOME` when set and
+ * non-blank, otherwise `~/.dsh`. It must not depend on the Host's cwd, which
+ * differs between launch modes.
+ */
+function settingsFile() {
+  const override = process.env.DSH_HOME;
+  const home = typeof override === 'string' && override.trim().length > 0
+    ? override
+    : join(homedir(), '.dsh');
+  const base = join(home, 'storages', 'dsh-stay-awake');
+  mkdirSync(base, { recursive: true, mode: 0o700 });
+  return join(base, 'settings.json');
+}
+
+function readSettings() {
+  try {
+    return normalizeSettings(JSON.parse(readFileSync(settingsFile(), 'utf8')));
+  } catch {
+    return { ...DEFAULT_SETTINGS };
+  }
+}
+
+function writeSettings(value) {
+  const next = normalizeSettings(value);
+  const file = settingsFile();
+  // Atomic replacement: readers see either the old or the complete new file.
+  const temp = `${file}.${randomBytes(6).toString('hex')}.tmp`;
+  try {
+    writeFileSync(temp, JSON.stringify(next), { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+    renameSync(temp, file);
+  } catch (error) {
+    try { unlinkSync(temp); } catch { /* ignore */ }
+    throw error;
+  }
+  return next;
+}
 
 export const inject = ['agents', 'webServer'];
 
@@ -35,7 +91,10 @@ export const Config = {
       const statusPath = typeof value.statusPath === 'string' && value.statusPath.startsWith('/')
         ? value.statusPath
         : DEFAULTS.statusPath;
-      return { value: { what, releaseDelayMs, statusPath } };
+      const configPath = typeof value.configPath === 'string' && value.configPath.startsWith('/')
+        ? value.configPath
+        : DEFAULTS.configPath;
+      return { value: { what, releaseDelayMs, statusPath, configPath } };
     },
   },
   simplify: (config) => config,
@@ -65,6 +124,7 @@ export function apply(ctx, config) {
   let releaseTimer = null;
   let retryTimer = null;
   let disposed = false;
+  let settings = readSettings();
 
   function clearReleaseTimer() {
     if (releaseTimer !== null) {
@@ -82,13 +142,17 @@ export function apply(ctx, config) {
     const current = child;
     child = null;
     if (current === null) return;
-    // systemd-inhibit execs its child, so one process holds the lock; SIGTERM
-    // releases it. `detached` gives it its own process group as a fallback.
-    try { current.kill('SIGTERM'); } catch { /* already gone */ }
+    // systemd-inhibit execs its child, so one process holds the lock. Kill the
+    // whole detached process group so no `tail` is orphaned either way.
+    try {
+      if (current.pid && current.pid > 0) process.kill(-current.pid, 'SIGTERM');
+    } catch {
+      try { current.kill('SIGTERM'); } catch { /* already gone */ }
+    }
   }
 
   function startInhibitor() {
-    if (disposed || child !== null) return;
+    if (disposed || !settings.enabled || child !== null) return;
     let spawned;
     try {
       spawned = spawn('systemd-inhibit', [
@@ -128,7 +192,7 @@ export function apply(ctx, config) {
       if (running.size > 0 && retryTimer === null) {
         retryTimer = setTimeout(() => {
           retryTimer = null;
-          if (!disposed && running.size > 0 && child === null) {
+          if (!disposed && settings.enabled && running.size > 0 && child === null) {
             // A retry can recover from a transient DBus/polkit hiccup; the
             // status route keeps reporting `unavailable` until it succeeds.
             startInhibitor();
@@ -136,12 +200,15 @@ export function apply(ctx, config) {
         }, 2000);
       }
     });
-    log('info', `inhibitor started (${options.what}); verifying lock`);
+    log('info', `inhibitor process started (${options.what})`);
   }
 
   function reconcile() {
     if (disposed) return;
-    if (running.size > 0) {
+    if (!settings.enabled) {
+      clearReleaseTimer();
+      stopInhibitor();
+    } else if (running.size > 0) {
       clearReleaseTimer();
       startInhibitor();
     } else {
@@ -180,6 +247,7 @@ export function apply(ctx, config) {
         running: running.size,
         inhibitor: child !== null,
         unavailable,
+        settings: { position: settings.position, enabled: settings.enabled },
       });
       res.writeHead(200, {
         'Content-Type': 'application/json; charset=utf-8',
@@ -187,6 +255,109 @@ export function apply(ctx, config) {
         'Content-Length': Buffer.byteLength(body),
       });
       res.end(body);
+    },
+  }));
+
+  /** Read the two user settings, or merge a validated patch into them. */
+  disposers.push(ctx.webServer.register({
+    kind: 'exact',
+    path: options.configPath,
+    auth: 'anonymous',
+    handler: (req, res) => {
+      const send = (status, payload) => {
+        const body = JSON.stringify(payload);
+        res.writeHead(status, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': 'no-store',
+          'Content-Length': Buffer.byteLength(body),
+        });
+        res.end(body);
+      };
+      if (req.method === 'GET') {
+        send(200, { ok: true, settings: { ...settings } });
+        return;
+      }
+      if (req.method !== 'POST') {
+        res.setHeader('Allow', 'GET, POST');
+        send(405, { ok: false, error: 'method not allowed' });
+        return;
+      }
+      let raw = '';
+      let settled = false;
+      const finish = (status, payload) => {
+        if (settled) return;
+        settled = true;
+        send(status, payload);
+      };
+      // Mutating this route changes global behavior. Require the request to
+      // come from the GUI itself, not a cross-site page or a remote visitor.
+      const site = req.headers['sec-fetch-site'];
+      const origin = req.headers.origin;
+      const own = origin === undefined
+        ? true
+        : origin === `http://${String(req.headers.host ?? '')}`
+          || origin === `https://${String(req.headers.host ?? '')}`;
+      if (site !== undefined && site !== 'same-origin' && site !== 'none') {
+        finish(403, { ok: false, error: 'cross-site request refused' });
+        return;
+      }
+      if (!own) {
+        finish(403, { ok: false, error: 'cross-origin request refused' });
+        return;
+      }
+      req.on('data', (chunk) => {
+        raw += String(chunk);
+        if (raw.length > 4096) {
+          finish(413, { ok: false, error: 'body too large' });
+          req.destroy();
+        }
+      });
+      req.on('error', () => finish(400, { ok: false, error: 'bad request' }));
+      req.on('end', () => {
+        if (settled) return;
+        let patch;
+        try { patch = JSON.parse(raw || '{}'); } catch {
+          finish(400, { ok: false, error: 'invalid JSON' });
+          return;
+        }
+        if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
+          finish(400, { ok: false, error: 'expected an object' });
+          return;
+        }
+        const keys = Object.keys(patch);
+        if (keys.some((key) => key !== 'position' && key !== 'enabled')) {
+          finish(400, { ok: false, error: 'unknown setting' });
+          return;
+        }
+        if (keys.length === 0) {
+          finish(400, { ok: false, error: 'no settings supplied' });
+          return;
+        }
+        const candidate = { ...settings };
+        if ('position' in patch) {
+          if (!POSITIONS.includes(patch.position)) {
+            finish(400, { ok: false, error: 'invalid position' });
+            return;
+          }
+          candidate.position = patch.position;
+        }
+        if ('enabled' in patch) {
+          if (typeof patch.enabled !== 'boolean') {
+            finish(400, { ok: false, error: 'invalid enabled' });
+            return;
+          }
+          candidate.enabled = patch.enabled;
+        }
+        try {
+          settings = writeSettings(candidate);
+        } catch (error) {
+          finish(500, { ok: false, error: String(error) });
+          return;
+        }
+        reconcile();
+        log('info', `settings updated: position=${settings.position} enabled=${String(settings.enabled)}`);
+        finish(200, { ok: true, settings: { ...settings } });
+      });
     },
   }));
 
