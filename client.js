@@ -15,7 +15,7 @@ window.__ModuleLoader__.load({
     const STATUS_PATH = '/__dsh_stay_awake/status';
     const CONFIG_PATH = '/__dsh_stay_awake/config';
     const POLL_MS = 30000;
-    const POSITIONS = ['composer', 'header', 'sidebar'];
+    const POSITIONS = ['composer', 'header'];
 
     const LABELS = {
       active: 'Staying awake',
@@ -30,16 +30,12 @@ window.__ModuleLoader__.load({
     const POSITION_LABELS = {
       composer: 'Below the composer',
       header: 'In the header',
-      sidebar: 'In the sidebar',
     };
 
-    /** The host slot each position maps to, with cost-meter's proven orders. */
+    /** The host slot each position maps to. */
     function slotFor(position) {
       if (position === 'header') {
         return { name: 'conversation.session.header.actions', id: 'dsh-stay-awake', order: -5 };
-      }
-      if (position === 'sidebar') {
-        return { name: 'sidebar.footer.action', id: 'dsh-stay-awake', order: 0 };
       }
       return { name: 'conversation.composer.dock', id: 'dsh-stay-awake', order: 6 };
     }
@@ -57,7 +53,7 @@ window.__ModuleLoader__.load({
       return { kind: 'active' };
     }
 
-    function Badge({ state, onToggle, busy, wide, error }) {
+    function Badge({ state, onToggle, busy, error }) {
       const kind = state.kind;
       // 'unknown' is neutral (a transient status gap), not a warning.
       const warned = kind === 'noInhibitor' || kind === 'screenOff';
@@ -82,7 +78,7 @@ window.__ModuleLoader__.load({
         onClick: busy ? undefined : onToggle,
         style: {
           display: 'inline-flex', alignItems: 'center', gap: '6px',
-          minWidth: 0, padding: wide === false ? '1px 4px' : '1px 8px',
+          minWidth: 0, padding: '1px 8px',
           border: '1px solid transparent', background: 'transparent',
           borderRadius: 'var(--dsw-radius-sm, 4px)',
           font: 'inherit', cursor: busy ? 'default' : 'pointer',
@@ -98,9 +94,7 @@ window.__ModuleLoader__.load({
           flex: '0 0 auto', width: '7px', height: '7px', borderRadius: '50%',
           background: dot,
         },
-        // In the 56px sidebar rail show only the dot; the aria-label carries
-        // the state. This follows cost-meter's compact footer variant.
-      }), wide === false ? null : label);
+      }), label);
       // Announce state changes and errors in a separate live region; keeping
       // the button itself a plain button preserves its interactive semantics.
       return h('span', { style: { display: 'inline-flex', minWidth: 0 } },
@@ -233,7 +227,7 @@ window.__ModuleLoader__.load({
           try {
             badgeDisposer = slots.inject(target.name, () => slots.register({
               name: target.name, id: target.id, order: target.order,
-            }, function StatusBadge(props) {
+            }, function StatusBadge() {
               const [current, setCurrent] = React.useState({ ...snapshot, busy, error });
               React.useEffect(() => {
                 badgeNotify.push(setCurrent);
@@ -246,7 +240,6 @@ window.__ModuleLoader__.load({
                 state: current,
                 busy: current.busy,
                 error: current.error,
-                wide: props?.wide,
                 onToggle: () => void toggle(current.kind === 'paused'),
               });
             }));

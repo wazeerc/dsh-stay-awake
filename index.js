@@ -19,7 +19,9 @@ const DEFAULTS = {
   configPath: '/__dsh_stay_awake/config',
 };
 
-const POSITIONS = ['composer', 'header', 'sidebar'];
+// Slots proven to render this badge reliably. The sidebar footer is omitted:
+// cost-meter's tall footer-stack occupies that flex row and crowds the badge out.
+const POSITIONS = ['composer', 'header'];
 const DEFAULT_SETTINGS = { position: 'composer', enabled: true };
 
 /** Validate and normalize the two user-facing settings. */

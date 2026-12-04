@@ -38,22 +38,24 @@ The defaults are in `cordis.patch.yml`.
 ### Where the badge appears
 
 Open **Plugins → Installed → Stay awake while agents run** in the Web GUI. The
-plugin's page has a **Show the status badge** dropdown with three positions, and
+plugin's page has a **Show the status badge** dropdown with two positions, and
 a **Pause staying awake** / **Resume staying awake** button:
 
 | Value | Host slot | Where it renders |
 | --- | --- | --- |
 | `composer` (default) | `conversation.composer.dock` | Below the message composer |
 | `header` | `conversation.session.header.actions` | In the session header, beside the title |
-| `sidebar` | `sidebar.footer.action` | In the left sidebar footer, beside Settings |
 
 Both settings are **global**: they apply to every session and every browser
 tab. Other tabs adopt a change on their next status poll (30 s) or as soon as
 the tab is focused. They are saved in
 `$DSH_HOME/storages/dsh-stay-awake/settings.json`, not in the profile patch, so
-changing it does not restart the plugin. The same three slots are used by the
-installed `dsh-cost-meter` plugin. In the collapsed 56 px sidebar rail the
-badge shows only its state dot.
+changing it does not restart the plugin.
+
+The left sidebar footer is deliberately **not** offered. Cost-meter injects a
+tall stack into `sidebar.footer.action` and restructures that shared flex row;
+the badge could not be made reliably visible there, so a saved `sidebar` value
+now falls back to `composer`.
 
 ### Pause and resume
 
