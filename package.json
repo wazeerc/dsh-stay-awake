@@ -1,0 +1,30 @@
+{
+  "name": "@local/dsh-stay-awake",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Prevents the device from sleeping while a DSH agent is running.",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./coffee.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "coffee.svg",
+    "README.md"
+  ],
+  "engines": { "dsh": "^0.2.3-alpha.3" },
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": ["@deepseek-ai/dsh-client-ui-conversation"]
+    }
+  }
+}

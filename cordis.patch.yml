@@ -1,0 +1,7 @@
+- insert:
+    - id: dsh-stay-awake
+      name: '@local/dsh-stay-awake'
+      config:
+        what: sleep:idle
+        releaseDelayMs: 1500
+        statusPath: /__dsh_stay_awake/status

@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Stay awake while agents run",
+    "description": "Keeps the device awake while DSH agents run: blocks suspend on Linux/systemd and keeps the screen on in the Web GUI via a wake lock. A badge below the composer shows the current state."
+  }
+}
