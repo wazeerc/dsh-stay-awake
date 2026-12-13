@@ -16,6 +16,7 @@ window.__ModuleLoader__.load({
     const CONFIG_PATH = '/__dsh_stay_awake/config';
     const POLL_MS = 30000;
     const POSITIONS = ['composer', 'header'];
+    const DURATIONS = ['15m', '30m', '1h'];
 
     const LABELS = {
       active: 'Staying awake',
@@ -25,11 +26,18 @@ window.__ModuleLoader__.load({
       hidden: 'Screen wake lock paused',
       unknown: 'Status unavailable',
       paused: 'Stay awake paused',
+      capReached: 'Stay awake limit reached',
     };
 
     const POSITION_LABELS = {
       composer: 'Below the composer',
       header: 'In the header',
+    };
+
+    const DURATION_LABELS = {
+      '15m': '15 minutes',
+      '30m': '30 minutes',
+      '1h': '1 hour',
     };
 
     /** The host slot each position maps to. */
@@ -45,6 +53,9 @@ window.__ModuleLoader__.load({
       if (!data) return { kind: 'unknown' };
       // Local settings win so a just-completed toggle is reflected immediately.
       if (data.settings && data.settings.enabled === false) return { kind: 'paused' };
+      // The limit expiring is expected behaviour, not a fault: the device is
+      // meant to sleep until the user resumes.
+      if (data.capReached === true) return { kind: 'capReached' };
       if (!data.active) return { kind: 'idle' };
       if (!data.inhibitor || data.unavailable) return { kind: 'noInhibitor' };
       if (typeof document !== 'undefined' && document.hidden) return { kind: 'hidden' };
@@ -58,18 +69,23 @@ window.__ModuleLoader__.load({
       // 'unknown' is neutral (a transient status gap), not a warning.
       const warned = kind === 'noInhibitor' || kind === 'screenOff';
       const paused = kind === 'paused';
+      const limited = kind === 'capReached';
       const label = LABELS[kind] ?? LABELS.unknown;
       const dot = kind === 'active' ? 'var(--dsw-alias-state-success-primary)'
         : warned ? 'var(--dsw-alias-state-warn-primary)'
           : 'var(--dsw-alias-state-idle-primary)';
-      const tooltip = paused
-        ? 'Click to resume staying awake'
-        : 'Click to pause staying awake';
+      const tooltip = limited
+        ? 'The time limit expired, so your device can sleep. Click to stay awake for another window.'
+        : paused
+          ? 'Click to resume staying awake'
+          : 'Click to pause staying awake';
       // No aria-pressed: the visible label changes with state, and a toggle
       // button's accessible name must not. Naming the action instead keeps the
       // visible label inside the accessible name (WCAG 2.5.3), while the
       // sibling live region announces state changes.
-      const action = paused ? 'Resume staying awake' : 'Pause staying awake';
+      const action = limited
+        ? 'Stay awake for another window'
+        : paused ? 'Resume staying awake' : 'Pause staying awake';
       const button = h('button', {
         type: 'button',
         'aria-label': `${label}. ${action}.`,
@@ -108,25 +124,36 @@ window.__ModuleLoader__.load({
     }
 
     /** The dropdown shown on the bundle's own Plugins page. */
-    function SettingsPanel({ settings, onPosition, onToggle, busy, error }) {
+    function SettingsPanel({ settings, onPosition, onDuration, onToggle, busy, error, capReached }) {
+      const control = {
+        border: '.5px solid var(--dsw-alias-border-l1)',
+        color: 'inherit', font: 'inherit', background: 'transparent',
+        borderRadius: '6px', padding: '5px 9px',
+      };
+      const row = { display: 'grid', gap: '6px', gridTemplateColumns: 'minmax(0, 1fr) auto' };
       return h('div', {
         style: {
           display: 'grid', gap: '10px', margin: '12px 0',
           fontSize: '13px', lineHeight: '1.5',
         },
       },
-        h('label', { style: { display: 'grid', gap: '6px', gridTemplateColumns: 'minmax(0, 1fr) auto' } },
+        h('label', { style: row },
           h('span', null, 'Show the status badge'),
           h('select', {
             value: settings.position,
             'aria-disabled': busy ? 'true' : undefined,
             onChange: (event) => onPosition(event.target.value),
-            style: {
-              border: '.5px solid var(--dsw-alias-border-l1)',
-              color: 'inherit', font: 'inherit', background: 'transparent',
-              borderRadius: '6px', padding: '5px 9px',
-            },
+            style: control,
           }, POSITIONS.map((value) => h('option', { key: value, value }, POSITION_LABELS[value]))),
+        ),
+        h('label', { style: row },
+          h('span', null, 'Stay awake for at most'),
+          h('select', {
+            value: settings.duration,
+            'aria-disabled': busy ? 'true' : undefined,
+            onChange: (event) => onDuration(event.target.value),
+            style: control,
+          }, DURATIONS.map((value) => h('option', { key: value, value }, DURATION_LABELS[value]))),
         ),
         h('button', {
           type: 'button',
@@ -139,9 +166,11 @@ window.__ModuleLoader__.load({
             borderRadius: '6px', padding: '5px 10px', cursor: busy ? 'default' : 'pointer',
             opacity: busy ? 0.6 : 1,
           },
-        }, settings.enabled ? 'Pause staying awake' : 'Resume staying awake'),
+        }, capReached
+          ? 'Stay awake for another window'
+          : settings.enabled ? 'Pause staying awake' : 'Resume staying awake'),
         h('p', { style: { margin: 0, color: 'var(--dsw-alias-label-tertiary)', fontSize: '12px' } },
-          'Or click the badge. The setting is global.'),
+          'Or click the badge. The setting is global. When the limit expires your device can sleep until you resume.'),
         error ? h('p', { role: 'alert', style: { margin: 0, color: 'var(--dsw-alias-state-error-primary)', fontSize: '12px' } }, error) : null,
       );
     }
@@ -159,7 +188,8 @@ window.__ModuleLoader__.load({
         let hidden = typeof document !== 'undefined' && document.hidden;
         let lastData = null;
         let snapshot = { kind: 'unknown' };
-        let settings = { position: 'composer', enabled: true };
+        let settings = { position: 'composer', enabled: true, duration: '15m' };
+        let capReached = false;
         let busy = false;
         let error = null;
         let badgeDisposer = null;
@@ -170,7 +200,9 @@ window.__ModuleLoader__.load({
         const panelNotify = [];
 
         const publishBadge = () => { for (const fn of badgeNotify) fn({ ...snapshot, busy, error }); };
-        const publishPanel = () => { for (const fn of panelNotify) fn({ settings: { ...settings }, busy, error }); };
+        const publishPanel = () => {
+          for (const fn of panelNotify) fn({ settings: { ...settings }, busy, error, capReached });
+        };
 
         /** Local settings win so a just-completed toggle is not overridden by a stale response. */
         function effectiveData(data) {
@@ -241,7 +273,7 @@ window.__ModuleLoader__.load({
                 state: current,
                 busy: current.busy,
                 error: current.error,
-                onToggle: () => void toggle(current.kind === 'paused'),
+                onToggle: () => void act(current.kind),
               });
             }));
             badgeRegistered = true;
@@ -275,9 +307,12 @@ window.__ModuleLoader__.load({
             settings = {
               position: POSITIONS.includes(data.settings.position) ? data.settings.position : 'composer',
               enabled: data.settings.enabled !== false,
+              duration: DURATIONS.includes(data.settings.duration) ? data.settings.duration : '15m',
             };
+            capReached = data.capReached === true;
             if (patch.position !== undefined || !badgeRegistered) registerBadge();
-            lastData = effectiveData(lastData);
+            // Fold the answer back so the badge does not wait for the next poll.
+            lastData = effectiveData({ ...(lastData ?? {}), capReached, remainingMs: data.remainingMs ?? null });
           } catch (cause) {
             error = cause instanceof Error ? cause.message : String(cause);
           } finally {
@@ -289,7 +324,14 @@ window.__ModuleLoader__.load({
           }
         }
 
-        const toggle = (explicit) => configure({ enabled: explicit ?? !settings.enabled });
+        /** Pick the right patch for what the user is asking for. */
+        function act(kind) {
+          if (kind === 'capReached') return configure({ resume: true });
+          // The badge reports what is happening; the panel button reports the
+          // setting, so fall back to it when no badge state was passed.
+          const currentlyPaused = kind === undefined ? !settings.enabled : kind === 'paused';
+          return configure({ enabled: currentlyPaused });
+        }
 
         async function poll() {
           if (disposed) return;
@@ -307,16 +349,18 @@ window.__ModuleLoader__.load({
               const next = {
                 position: POSITIONS.includes(data.settings.position) ? data.settings.position : 'composer',
                 enabled: data.settings.enabled !== false,
+                duration: DURATIONS.includes(data.settings.duration) ? data.settings.duration : '15m',
               };
               const moved = next.position !== settings.position;
               settings = next;
               if (moved || !badgeRegistered) registerBadge();
-              publishPanel();
             }
+            capReached = data.capReached === true;
+            publishPanel();
             snapshot = desiredState(data);
             publishBadge();
             const hold = data.active === true && data.inhibitor === true
-              && !data.unavailable && !hidden && settings.enabled;
+              && !data.unavailable && !hidden && settings.enabled && !capReached;
             void enqueueLock(hold);
           } catch {
             if (disposed || seq !== pollSeq || busy || epoch !== configEpoch) return;
@@ -336,7 +380,7 @@ window.__ModuleLoader__.load({
           snapshot = desiredState(lastData);
           publishBadge();
           const hold = lastData?.active === true && lastData.inhibitor === true
-            && !lastData.unavailable && !hidden && settings.enabled;
+            && !lastData.unavailable && !hidden && settings.enabled && !capReached;
           void enqueueLock(hold);
         };
         if (typeof document !== 'undefined') {
@@ -368,7 +412,7 @@ window.__ModuleLoader__.load({
             name: 'plugins.bundle.config',
             key: '@local/dsh-stay-awake',
           }, function StayAwakeSettings() {
-            const [current, setCurrent] = React.useState({ settings: { ...settings }, busy, error });
+            const [current, setCurrent] = React.useState({ settings: { ...settings }, busy, error, capReached });
             React.useEffect(() => {
               panelNotify.push(setCurrent);
               return () => {
@@ -380,8 +424,10 @@ window.__ModuleLoader__.load({
               settings: current.settings,
               busy: current.busy,
               error: current.error,
+              capReached: current.capReached,
               onPosition: (position) => void configure({ position }),
-              onToggle: () => void toggle(),
+              onDuration: (duration) => void configure({ duration }),
+              onToggle: () => void act(current.capReached ? 'capReached' : undefined),
             });
           })));
         }

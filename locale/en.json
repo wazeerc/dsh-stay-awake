@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Stay awake while agents run",
-    "description": "Keeps the device awake while DSH agents run: a systemd-inhibit lock blocks suspend and a Screen Wake Lock keeps the display on. In Plugins, choose whether the badge appears below the composer or in the header, and click it to pause or resume. Requires systemd-inhibit on Linux/systemd; the screen lock needs a visible Chromium-based tab. Full details in the README."
+    "description": "Keeps the device awake while DSH agents run, for a limited time: a systemd-inhibit lock blocks suspend and a Screen Wake Lock keeps the display on. In Plugins, choose where the badge appears and cap it at 15 minutes (default), 30 minutes, or 1 hour; the device can sleep once the limit expires. Click the badge to pause, resume, or grant another window. Requires systemd-inhibit on Linux/systemd; the screen lock needs a visible Chromium-based tab. Full details in the README."
   }
 }

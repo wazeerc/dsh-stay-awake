@@ -31,7 +31,7 @@ layer to survive upgrades:
 | `what` | `sleep:idle` | Passed to `systemd-inhibit --what`. |
 | `releaseDelayMs` | `1500` | Grace period in ms (0–60000) before releasing the inhibitor. |
 | `statusPath` | `/__dsh_stay_awake/status` | Read-only JSON status route the Client polls. |
-| `configPath` | `/__dsh_stay_awake/config` | GET/POST route for the two user settings below. |
+| `configPath` | `/__dsh_stay_awake/config` | GET/POST route for the user settings below. |
 
 The defaults are in `cordis.patch.yml`.
 
@@ -39,7 +39,7 @@ The defaults are in `cordis.patch.yml`.
 
 Open **Plugins → Installed → Stay awake while agents run** in the Web GUI. The
 plugin's page has a **Show the status badge** dropdown with two positions, and
-a **Pause staying awake** / **Resume staying awake** button:
+a **Stay awake for at most** dropdown, and a pause/resume button:
 
 | Value | Host slot | Where it renders |
 | --- | --- | --- |
@@ -57,6 +57,28 @@ tall stack into `sidebar.footer.action` and restructures that shared flex row;
 the badge could not be made reliably visible there, so a saved `sidebar` value
 now falls back to `composer`.
 
+### Time limit
+
+Stay-awake never runs forever. Every stretch is capped by **Stay awake for at
+most**, which offers `15 minutes` (default), `30 minutes`, or `1 hour`:
+
+| Value | Window |
+| --- | --- |
+| `15m` (default) | 15 minutes |
+| `30m` | 30 minutes |
+| `1h` | 1 hour |
+
+The clock starts when the first inhibitor is acquired and keeps running across
+turns, so a busy session cannot extend it. When it expires the Host releases
+the lock, the Client releases the Screen Wake Lock, and the badge reads **Stay
+awake limit reached** with a muted dot. Your normal sleep settings then apply.
+
+Expiry is a **hard stop**: it does not re-arm on the next agent run, because
+back-to-back runs would otherwise keep the device awake indefinitely. Click the
+badge (or the plugin page's button) to grant another window; that also turns
+stay-awake back on. Changing the duration starts a fresh window from now rather
+than silently shortening or extending the current one.
+
 ### Pause and resume
 
 Click the badge (or the button on the plugin's page) to pause stay-awake. The
@@ -72,12 +94,13 @@ when no session is open and the badge is not visible.
 - `curl http://127.0.0.1:3080/__dsh_stay_awake/status` reports `active` and
   `inhibitor: true` (adjust the port).
 - `curl http://127.0.0.1:3080/__dsh_stay_awake/config` returns
-  `{"ok":true,"settings":{"position":"composer","enabled":true}}`. To change
+  `{"ok":true,"settings":{"position":"composer","enabled":true,"duration":"15m"}}`. To change
   it: `curl -X POST -H 'Content-Type: application/json' -d
   '{"position":"header"}' http://127.0.0.1:3080/__dsh_stay_awake/config`.
-  The POST route only accepts same-origin requests and the two keys
-  `position` and `enabled`; other keys, methods, and cross-site requests are
-  rejected.
+  The POST route only accepts same-origin requests and the keys `position`,
+  `enabled`, `duration`, and `resume`; other keys, methods, and cross-site
+  requests are rejected. The status route also reports `capReached` and
+  `remainingMs`.
 - The badge reads **Staying awake** only while the inhibitor is held; other
   states mean no agent is running, the OS inhibitor is unavailable, the browser
   lock was denied or paused, stay-awake was paused by the user, or the status

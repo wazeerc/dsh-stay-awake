@@ -22,7 +22,9 @@ const DEFAULTS = {
 // Slots proven to render this badge reliably. The sidebar footer is omitted:
 // cost-meter's tall footer-stack occupies that flex row and crowds the badge out.
 const POSITIONS = ['composer', 'header'];
-const DEFAULT_SETTINGS = { position: 'composer', enabled: true };
+/** Allowed awake-time presets, in milliseconds. */
+const DURATIONS = { '15m': 15 * 60 * 1000, '30m': 30 * 60 * 1000, '1h': 60 * 60 * 1000 };
+const DEFAULT_SETTINGS = { position: 'composer', enabled: true, duration: '15m' };
 
 /** Validate and normalize the two user-facing settings. */
 function normalizeSettings(raw) {
@@ -30,6 +32,8 @@ function normalizeSettings(raw) {
   return {
     position: POSITIONS.includes(value.position) ? value.position : DEFAULT_SETTINGS.position,
     enabled: typeof value.enabled === 'boolean' ? value.enabled : DEFAULT_SETTINGS.enabled,
+    // Object.hasOwn, so an inherited key like `constructor` is not accepted.
+    duration: Object.hasOwn(DURATIONS, value.duration) ? value.duration : DEFAULT_SETTINGS.duration,
   };
 }
 
@@ -125,6 +129,10 @@ export function apply(ctx, config) {
   let unavailable = false;
   let releaseTimer = null;
   let retryTimer = null;
+  let capTimer = null;
+  let windowStartedAt = 0;
+  /** Set when the awake limit expired; cleared only by an explicit resume. */
+  let capReached = false;
   let disposed = false;
   let settings = readSettings();
 
@@ -133,6 +141,36 @@ export function apply(ctx, config) {
       clearTimeout(releaseTimer);
       releaseTimer = null;
     }
+  }
+
+  function clearCap() {
+    if (capTimer !== null) {
+      clearTimeout(capTimer);
+      capTimer = null;
+    }
+    windowStartedAt = 0;
+  }
+
+  /** Start the awake-limit clock for the current stretch, if not already running. */
+  function armCap() {
+    if (capTimer !== null || disposed) return;
+    windowStartedAt = Date.now();
+    capTimer = setTimeout(() => {
+      capTimer = null;
+      if (disposed) return;
+      // A hard stop: the device must be allowed to sleep, and it stays that way
+      // until the user resumes. Auto-rearming on the next run would keep the
+      // device awake indefinitely, which is exactly what the limit prevents.
+      capReached = true;
+      log('warn', `awake limit of ${settings.duration} reached; releasing the inhibitor`);
+      reconcile();
+    }, DURATIONS[settings.duration]);
+  }
+
+  /** Milliseconds left in the current awake window, or null when not running. */
+  function remainingMs() {
+    if (capTimer === null || windowStartedAt === 0) return null;
+    return Math.max(0, DURATIONS[settings.duration] - (Date.now() - windowStartedAt));
   }
 
   function stopInhibitor() {
@@ -154,7 +192,7 @@ export function apply(ctx, config) {
   }
 
   function startInhibitor() {
-    if (disposed || !settings.enabled || child !== null) return;
+    if (disposed || !settings.enabled || capReached || child !== null) return;
     let spawned;
     try {
       spawned = spawn('systemd-inhibit', [
@@ -171,6 +209,7 @@ export function apply(ctx, config) {
       return;
     }
     child = spawned;
+    armCap();
     // A successful spawn means a lock is (probably) held; clear a prior
     // failure so a recovery is reflected in the status route.
     unavailable = false;
@@ -194,10 +233,10 @@ export function apply(ctx, config) {
       if (running.size > 0 && retryTimer === null) {
         // Only arm a retry while the user still wants the inhibitor; otherwise
         // pausing would schedule a pointless timer on every process exit.
-        if (!settings.enabled) return;
+        if (!settings.enabled || capReached) return;
         retryTimer = setTimeout(() => {
           retryTimer = null;
-          if (!disposed && settings.enabled && running.size > 0 && child === null) {
+          if (!disposed && settings.enabled && !capReached && running.size > 0 && child === null) {
             // A retry can recover from a transient DBus/polkit hiccup; the
             // status route keeps reporting `unavailable` until it succeeds.
             startInhibitor();
@@ -212,12 +251,22 @@ export function apply(ctx, config) {
     if (disposed) return;
     if (!settings.enabled) {
       clearReleaseTimer();
+      clearCap();
+      stopInhibitor();
+    } else if (capReached) {
+      clearReleaseTimer();
       stopInhibitor();
     } else if (running.size > 0) {
       clearReleaseTimer();
       startInhibitor();
+      // Invariant: a held inhibitor always carries a limit. Re-arming here
+      // covers an inhibitor that was already up (for example after the user
+      // changed the duration mid-window, which clears the old clock).
+      if (child !== null) armCap();
     } else {
       clearReleaseTimer();
+      // The stretch ended normally, so the next run gets a fresh window.
+      clearCap();
       releaseTimer = setTimeout(() => {
         releaseTimer = null;
         if (!disposed && running.size === 0) stopInhibitor();
@@ -267,7 +316,13 @@ export function apply(ctx, config) {
         running: running.size,
         inhibitor: child !== null,
         unavailable,
-        settings: { position: settings.position, enabled: settings.enabled },
+        capReached,
+        remainingMs: remainingMs(),
+        settings: {
+          position: settings.position,
+          enabled: settings.enabled,
+          duration: settings.duration,
+        },
       });
       res.writeHead(200, {
         'Content-Type': 'application/json; charset=utf-8',
@@ -294,7 +349,7 @@ export function apply(ctx, config) {
         res.end(body);
       };
       if (req.method === 'GET') {
-        send(200, { ok: true, settings: { ...settings } });
+        send(200, { ok: true, settings: { ...settings }, capReached, remainingMs: remainingMs() });
         return;
       }
       if (req.method !== 'POST') {
@@ -345,7 +400,7 @@ export function apply(ctx, config) {
           return;
         }
         const keys = Object.keys(patch);
-        if (keys.some((key) => key !== 'position' && key !== 'enabled')) {
+        if (keys.some((key) => key !== 'position' && key !== 'enabled' && key !== 'duration' && key !== 'resume')) {
           finish(400, { ok: false, error: 'unknown setting' });
           return;
         }
@@ -354,6 +409,20 @@ export function apply(ctx, config) {
           return;
         }
         const candidate = { ...settings };
+        if ('resume' in patch && typeof patch.resume !== 'boolean') {
+          finish(400, { ok: false, error: 'invalid resume' });
+          return;
+        }
+        // `resume` grants a fresh awake window after the limit expired, and
+        // implies the user wants stay-awake on.
+        if (patch.resume === true) candidate.enabled = true;
+        if ('duration' in patch) {
+          if (!Object.hasOwn(DURATIONS, patch.duration)) {
+            finish(400, { ok: false, error: 'invalid duration' });
+            return;
+          }
+          candidate.duration = patch.duration;
+        }
         if ('position' in patch) {
           if (!POSITIONS.includes(patch.position)) {
             finish(400, { ok: false, error: 'invalid position' });
@@ -374,9 +443,24 @@ export function apply(ctx, config) {
           finish(500, { ok: false, error: String(error) });
           return;
         }
+        if (patch.resume === true) {
+          capReached = false;
+          clearCap();
+        }
+        // Switching stay-awake back on always grants a fresh window; otherwise
+        // a stale expired limit would silently keep the inhibitor off.
+        if (patch.enabled === true) {
+          capReached = false;
+          clearCap();
+        }
+        // A changed duration must not silently extend or shorten the running
+        // window: restart the clock from now.
+        if ('duration' in patch && child !== null) {
+          clearCap();
+        }
         reconcile();
-        log('info', `settings updated: position=${settings.position} enabled=${String(settings.enabled)}`);
-        finish(200, { ok: true, settings: { ...settings } });
+        log('info', `settings updated: position=${settings.position} enabled=${String(settings.enabled)} duration=${settings.duration}`);
+        finish(200, { ok: true, settings: { ...settings }, capReached, remainingMs: remainingMs() });
       });
     },
   }));
@@ -387,6 +471,7 @@ export function apply(ctx, config) {
   ctx.effect(() => () => {
     disposed = true;
     clearReleaseTimer();
+    clearCap();
     process.off('exit', killOnExit);
     for (const dispose of disposers) {
       try { dispose(); } catch { /* ignore */ }
