@@ -2,7 +2,7 @@
  * Client half of DSH Stay Awake.
  *
  * Polls the Host's status route, holds a Screen Wake Lock while agents run,
- * and renders a clickable status badge in one of three host slots. A settings
+ * and renders a clickable status badge in one of two host slots. A settings
  * panel on the bundle's Plugins page chooses the slot; clicking the badge
  * pauses or resumes stay-awake. The badge only says "Staying awake" when the
  * Host actually holds the inhibitor.
@@ -65,13 +65,14 @@ window.__ModuleLoader__.load({
       const tooltip = paused
         ? 'Click to resume staying awake'
         : 'Click to pause staying awake';
-      // Stable accessible name: the visible label changes with state, but a
-      // toggle button's name must not. State is announced via the live region.
+      // No aria-pressed: the visible label changes with state, and a toggle
+      // button's accessible name must not. Naming the action instead keeps the
+      // visible label inside the accessible name (WCAG 2.5.3), while the
+      // sibling live region announces state changes.
       const action = paused ? 'Resume staying awake' : 'Pause staying awake';
       const button = h('button', {
         type: 'button',
-        'aria-label': action,
-        'aria-pressed': !paused,
+        'aria-label': `${label}. ${action}.`,
         'aria-disabled': busy ? 'true' : undefined,
         'aria-busy': busy ? 'true' : undefined,
         title: error ? `${label} — ${error}` : `${label} — ${tooltip}`,

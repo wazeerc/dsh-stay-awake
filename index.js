@@ -192,6 +192,9 @@ export function apply(ctx, config) {
         log('warn', `systemd-inhibit exited (code ${String(code)}, signal ${String(signal)})${stderr ? `: ${stderr.trim()}` : ''}`);
       }
       if (running.size > 0 && retryTimer === null) {
+        // Only arm a retry while the user still wants the inhibitor; otherwise
+        // pausing would schedule a pointless timer on every process exit.
+        if (!settings.enabled) return;
         retryTimer = setTimeout(() => {
           retryTimer = null;
           if (!disposed && settings.enabled && running.size > 0 && child === null) {
@@ -223,6 +226,21 @@ export function apply(ctx, config) {
   }
 
   const disposers = [];
+  // A detached inhibitor would outlive a hard Host exit and keep blocking
+  // sleep with no process left to release it. `exit` handlers may only run
+  // synchronous work, which is all a kill needs.
+  const killOnExit = () => {
+    const current = child;
+    child = null;
+    if (current === null) return;
+    try {
+      if (current.pid && current.pid > 0) process.kill(-current.pid, 'SIGTERM');
+    } catch {
+      try { current.kill('SIGTERM'); } catch { /* already gone */ }
+    }
+  };
+  process.once('exit', killOnExit);
+
   disposers.push(ctx.on('api-session/status', (sessionId, isRunning) => {
     if (isRunning) running.add(sessionId);
     else running.delete(sessionId);
@@ -369,6 +387,7 @@ export function apply(ctx, config) {
   ctx.effect(() => () => {
     disposed = true;
     clearReleaseTimer();
+    process.off('exit', killOnExit);
     for (const dispose of disposers) {
       try { dispose(); } catch { /* ignore */ }
     }
